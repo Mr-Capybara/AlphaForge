@@ -160,20 +160,24 @@ def main(
         ic_thresh:float = 0.03,
         icir_thresh:float = 0.1,
         smoke: bool = False,
+        qlib_dir: str = None,
+        device: str = None,
 ):
     if isinstance(seeds,str):
         seeds = literal_eval(seeds)
     assert isinstance(seeds,list)   
-    os.environ["CUDA_VISIBLE_DEVICES"]=str(cuda)
+    if smoke and device not in (None, "cpu"):
+        raise ValueError("Smoke mode requires CPU")
+    run_device = "cpu" if smoke else (device or f"cuda:{cuda}")
     train_end = train_end_year
     if smoke:
         if freq != 'day':
             raise ValueError('The smoke run uses daily data')
-        data = load_smoke_data(instruments, train_end, 'cpu')
+        data = load_smoke_data(instruments, train_end, 'cpu', qlib_dir=qlib_dir)
     else:
         returned = get_data_by_year(
             train_start = 2010,train_end=train_end,valid_year=train_end+1,test_year =train_end+2,
-            instruments=instruments, target=target,freq=freq,
+            instruments=instruments, target=target, freq=freq, qlib_dir=qlib_dir, device=run_device,
         )
         data = returned[1]
 
@@ -225,7 +229,7 @@ def main(
 
             l_entropy = 0
 
-            device = 'cpu' if smoke else 'cuda:0'
+            device = run_device
 
         print(f"seed:{seed},name:{cfg.name}")
 

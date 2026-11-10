@@ -1,7 +1,6 @@
 from ast import literal_eval
 import torch 
 import os
-os.environ["CUDA_VISIBLE_DEVICES"]='1'
 from gan.utils import load_pickle
 from alphagen_generic.features import *
 from alphagen.data.expression import *
@@ -112,6 +111,8 @@ def main(
         smoke: bool = False,
         ric_thresh: float = 0.02,
         ricir_thresh: float = 0.2,
+        qlib_dir: str = None,
+        device: str = None,
 ):
     if isinstance(seeds,str):
         seeds = literal_eval(seeds)
@@ -121,21 +122,23 @@ def main(
         assert window == 'inf'
         window = float('inf')
 
-    os.environ["CUDA_VISIBLE_DEVICES"]=str(cuda)
+    if smoke and device not in (None, "cpu"):
+        raise ValueError("Smoke mode requires CPU")
+    device = "cpu" if smoke else (device or f"cuda:{cuda}")
     train_end = train_end_year
 
     # read data
     if smoke:
         if freq != 'day':
             raise ValueError('The smoke run uses daily data')
-        data_all = load_smoke_data(instruments, train_end, 'cpu', include_validation=True)
+        data_all = load_smoke_data(instruments, train_end, 'cpu', include_validation=True, qlib_dir=qlib_dir)
         dates = data_all._dates[data_all.max_backtrack_days:-data_all.max_future_days]
         num_1 = int((dates.year == train_end + 1).sum())
         num_2 = 0
     else:
         returned = get_data_by_year(
             train_start = 2010,train_end=train_end,valid_year=train_end+1,test_year =train_end+2,
-            instruments=instruments, target=target,freq=freq,
+            instruments=instruments, target=target, freq=freq, qlib_dir=qlib_dir, device=device,
         )
         data_all, _, data_valid, _, data_test, _, _ = returned
         num_1, num_2 = data_valid.n_days, data_test.n_days

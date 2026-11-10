@@ -39,3 +39,4 @@ combine_GRF.ipynb
 .venv/
 .uv-cache/
 data/
+.python/

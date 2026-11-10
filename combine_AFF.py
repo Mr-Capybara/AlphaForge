@@ -1,3 +1,4 @@
+from ast import literal_eval
 import torch 
 import os
 os.environ["CUDA_VISIBLE_DEVICES"]='1'
@@ -7,7 +8,7 @@ from alphagen.data.expression import *
 from typing import Tuple
 import json
 from typing import Union
-from gan.utils.data import get_data_by_year
+from gan.utils.data import get_data_by_year, load_smoke_data
 
 def load_alpha_pool(raw) -> Tuple[List[Expression], List[float]]:
     exprs_raw = raw['exprs']
@@ -108,9 +109,12 @@ def main(
         save_name:str = 'test',
         n_factors:int = 10,
         window:Union[int,str] = 'inf',
+        smoke: bool = False,
+        ric_thresh: float = 0.02,
+        ricir_thresh: float = 0.2,
 ):
     if isinstance(seeds,str):
-        seeds = eval(seeds)
+        seeds = literal_eval(seeds)
     assert isinstance(seeds,list)   
 
     if isinstance(window,str):
@@ -121,19 +125,27 @@ def main(
     train_end = train_end_year
 
     # read data
-    returned = get_data_by_year(
-        train_start = 2010,train_end=train_end,valid_year=train_end+1,test_year =train_end+2,
-        instruments=instruments, target=target,freq=freq,
-    )
-    data_all, data,data_valid,data_valid_withhead,data_test,data_test_withhead,_ = returned
+    if smoke:
+        if freq != 'day':
+            raise ValueError('The smoke run uses daily data')
+        data_all = load_smoke_data(instruments, train_end, 'cpu', include_validation=True)
+        dates = data_all._dates[data_all.max_backtrack_days:-data_all.max_future_days]
+        num_1 = int((dates.year == train_end + 1).sum())
+        num_2 = 0
+    else:
+        returned = get_data_by_year(
+            train_start = 2010,train_end=train_end,valid_year=train_end+1,test_year =train_end+2,
+            instruments=instruments, target=target,freq=freq,
+        )
+        data_all, _, data_valid, _, data_test, _, _ = returned
+        num_1, num_2 = data_valid.n_days, data_test.n_days
 
     for seed in seeds:
-        if isinstance(seeds,str):
-            seeds = eval(seeds)
-        assert isinstance(seeds,list)   
         path = f"out/{save_name}_{instruments}_{train_end}_{seed}/z_bld_zoo_final.pkl"
         tensor_save_path = f"out/{save_name}_{instruments}_{train_end}_{seed}/"
         name = f"{train_end}_{n_factors}_{window}_{seed}"
+        if (ric_thresh, ricir_thresh) != (0.02, 0.2):
+            name += f'_ric{ric_thresh}_ricir{ricir_thresh}'
         zoo = load_pickle(path)
         
         df = get_blds_list_df([zoo]).sort_values('score',ascending=False,key=lambda x:abs(x))
@@ -168,7 +180,7 @@ def main(
         weights_list = []
 
         # evaluate from the first day of the valid set untill the last day of the test set
-        pbar = tqdm(range(len(fct_tensor)-data_test.n_days-data_valid.n_days,len(fct_tensor)))
+        pbar = tqdm(range(len(fct_tensor) - num_1 - num_2, len(fct_tensor)))
         for cur in pbar:
 
             # control the past window that we use to evaluate the factors in order to filter factors and generate the weights
@@ -207,7 +219,7 @@ def main(
             
 
             # filter the factors
-            aaaa = tmp[(tmp['ric']>0.02)&(tmp['ricir']>0.2)] 
+            aaaa = tmp[(tmp['ric'] > ric_thresh) & (tmp['ricir'] > ricir_thresh)]
             if len(aaaa)<1:
                 aaaa = tmp.iloc[:1]
 
@@ -236,7 +248,8 @@ def main(
             to_pred = torch.cat([to_pred,ones],dim=-1)
 
             # train the linear regression model to get weights
-            coef = torch.linalg.lstsq(x,y).solution
+            # Use the SVD driver for repeatable CPU smoke predictions.
+            coef = torch.linalg.lstsq(x, y, driver='gelsd' if smoke else None).solution
 
             # predict the target of the next day
             pred = to_pred @ coef
@@ -254,18 +267,24 @@ def main(
             pred_list.append(pred[:,0])
 
         # infer the valid set and save the results
-        num_1 = data_valid.n_days
-        num_2 = data_test.n_days
         all_pred = torch.stack(pred_list,dim=0)
-        all_pred = all_pred[-num_2-num_1:-num_1]
-        torch.save(all_pred.detach().cpu(),f"{tensor_save_path}/pred_valid_{name}.pt")
+        torch.save(all_pred[:num_1].detach().cpu(),f"{tensor_save_path}/pred_valid_{name}.pt")
+
+        if smoke:
+            metrics = {'sessions': num_1, 'ic': float(np.nanmean(ics_list)),
+                       'rank_ic': float(np.nanmean(rics_list)),
+                       'min_selected_factors': min(map(len, good_idx_list)),
+                       'max_selected_factors': max(map(len, good_idx_list))}
+            if not np.isfinite([metrics['ic'], metrics['rank_ic']]).all():
+                raise RuntimeError('Non-finite smoke validation metrics')
+            with open(f'{tensor_save_path}/validation_{name}.json', 'w', encoding='utf-8') as f:
+                json.dump(metrics, f, indent=2)
+            print(json.dumps(metrics), flush=True)
+            continue
 
 
         # infer the test set and save the results
-        num_ = data_test.n_days
-        all_pred = torch.stack(pred_list,dim=0)
-        all_pred = all_pred[-num_:]
-        torch.save(all_pred.detach().cpu(),f"{tensor_save_path}/pred_{name}.pt")
+        torch.save(all_pred[-num_2:].detach().cpu(),f"{tensor_save_path}/pred_{name}.pt")
 
         # torch.cuda.empty_cache()
 

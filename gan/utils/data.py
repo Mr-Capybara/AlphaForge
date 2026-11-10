@@ -4,6 +4,15 @@ from alphagen_generic.features import *
 from alphagen.data.expression import *
 
 import os
+
+
+def load_smoke_data(instruments, train_end_year, device, include_validation=False):
+    start = f'{train_end_year}-01-01'
+    end = f'{train_end_year + int(include_validation)}-12-31'
+    return StockData(instruments, start, end, raw=True, device=torch.device(device),
+                     qlib_path=os.environ['ALPHAFORGE_QLIB_DIR'], label_horizon=21)
+
+
 def get_data_by_year(
     train_start = 2010,train_end=2019,valid_year=2020,test_year =2021,
     instruments=None, target=None,freq=None,

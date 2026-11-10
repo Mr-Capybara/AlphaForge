@@ -50,6 +50,7 @@ class StockData:
                  raw:bool = False,
                  qlib_path:Union[str,Dict] = "",
                  freq:str = 'day',
+                 label_horizon: int = 0,
                  ) -> None:
         self._init_qlib(qlib_path)
         self.df_bak = None
@@ -59,6 +60,7 @@ class StockData:
         self.max_future_days = max_future_days
         self._start_time = start_time
         self._end_time = end_time
+        self._label_horizon = label_horizon
         self._features = features if features is not None else list(FeatureType)
         self.device = device
         self.freq = freq
@@ -71,7 +73,7 @@ class StockData:
             return
         import qlib
         from qlib.config import REG_CN
-        qlib.init(provider_uri=qlib_path, region=REG_CN)
+        qlib.init(provider_uri=qlib_path, region=REG_CN, kernels=1)
         cls._qlib_initialized = True
 
     def _load_exprs(self, exprs: Union[str, List[str]]) -> pd.DataFrame:
@@ -83,10 +85,11 @@ class StockData:
             exprs = [exprs]
         cal: np.ndarray = D.calendar(freq=self.freq)
         start_index = cal.searchsorted(pd.Timestamp(self._start_time))  # type: ignore
-        end_index = cal.searchsorted(pd.Timestamp(self._end_time))  # type: ignore
+        end_index = cal.searchsorted(pd.Timestamp(self._end_time), side='right') - 1 - self._label_horizon
+        if (start_index < self.max_backtrack_days or end_index < start_index
+                or end_index + self.max_future_days >= len(cal)):
+            raise ValueError(f'Insufficient calendar coverage for {self._start_time} to {self._end_time}')
         real_start_time = cal[start_index - self.max_backtrack_days]
-        if cal[end_index] != pd.Timestamp(self._end_time):
-            end_index -= 1
         # real_end_time = cal[min(end_index + self.max_future_days,len(cal)-1)]
         real_end_time = cal[end_index + self.max_future_days]
         result =  (QlibDataLoader(config=exprs,freq=self.freq)  # type: ignore
@@ -161,5 +164,3 @@ class StockData:
         index = pd.MultiIndex.from_product([date_index, self._stock_ids])
         data = data.reshape(-1, n_columns)
         return pd.DataFrame(data.detach().cpu().numpy(), index=index, columns=columns)
-    
-    

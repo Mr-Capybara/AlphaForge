@@ -3,6 +3,7 @@
 # Petersen et.al (2023)[https://github.com/dso-org/deep-symbolic-optimization]
 # Microsoft (2024) [https://github.com/microsoft/qlib/tree/main/qlib]
 
+from ast import literal_eval
 import torch 
 import os
 from gan.dataset import Collector
@@ -18,7 +19,7 @@ from alphagen.utils.random import reseed_everything
 from gan.utils import filter_valid_blds,save_blds
 from gan.network.generater import train_network_generator
 import gc
-from gan.utils.data import get_data_by_year
+from gan.utils.data import get_data_by_year, load_smoke_data
 
 def pre_process_y(y):
     min_y = 0
@@ -158,17 +159,23 @@ def main(
         corr_thresh:float = 0.7,
         ic_thresh:float = 0.03,
         icir_thresh:float = 0.1,
+        smoke: bool = False,
 ):
     if isinstance(seeds,str):
-        seeds = eval(seeds)
+        seeds = literal_eval(seeds)
     assert isinstance(seeds,list)   
     os.environ["CUDA_VISIBLE_DEVICES"]=str(cuda)
     train_end = train_end_year
-    returned = get_data_by_year(
-        train_start = 2010,train_end=train_end,valid_year=train_end+1,test_year =train_end+2,
-        instruments=instruments, target=target,freq=freq,
-    )
-    data_all,data,data_valid,data_valid_withhead,data_test,data_test_withhead,_ = returned
+    if smoke:
+        if freq != 'day':
+            raise ValueError('The smoke run uses daily data')
+        data = load_smoke_data(instruments, train_end, 'cpu')
+    else:
+        returned = get_data_by_year(
+            train_start = 2010,train_end=train_end,valid_year=train_end+1,test_year =train_end+2,
+            instruments=instruments, target=target,freq=freq,
+        )
+        data = returned[1]
 
     for seed in seeds:
         reseed_everything(seed)
@@ -177,7 +184,7 @@ def main(
             # 
             max_len = 20
 
-            batch_size = 256
+            batch_size = 64 if smoke else 256
             potential_size = 100
             n_layers = 2
             d_model = 128
@@ -185,7 +192,7 @@ def main(
             num_factors = zoo_size
 
             # generator configuaration
-            num_epochs_g = 200
+            num_epochs_g = 2 if smoke else 200
             g_es_score = 'max' # max mean std combined
             g_es = 10
             g_hidden = 128
@@ -197,7 +204,7 @@ def main(
             p_lr = 1e-3
             es_p = 10
             batch_size_p = 64
-            num_epochs_p = 100
+            num_epochs_p = 2 if smoke else 100
             data_keep_p = 20000
 
             f_corr_thresh = corr_thresh # threshold to penalize the correlation
@@ -218,7 +225,7 @@ def main(
 
             l_entropy = 0
 
-            device = 'cuda:0'
+            device = 'cpu' if smoke else 'cuda:0'
 
         print(f"seed:{seed},name:{cfg.name}")
 
@@ -260,14 +267,14 @@ def main(
         coll = Collector(seq_len=cfg.max_len,n_actions=SIZE_ACTION)
         coll.reset(data,target,metric)
         coll.collect_target_num(netG,netM,z,data,target,metric,
-                                target_num=10000,reset_net=True,drop_invalid=False,
+                                target_num=384 if smoke else 10000,reset_net=True,drop_invalid=False,
                                 randomly = False,
-                                random_method = random_call,max_iter = 200)
+                                random_method = random_call,max_iter = 32 if smoke else 200)
 
 
         # train and mine untill the zoo is full
         t = 0
-        while len(zoo_blds)<cfg.num_factors:
+        while len(zoo_blds)<cfg.num_factors and (not smoke or t < 3):
             if not zoo_blds.examined:
                 print(' zoo_blds not examined')
                 zoo_blds.evaluate(data,target,empty_metric,verbose=True)
@@ -310,9 +317,9 @@ def main(
             ### Generate new alpha factors from current Generator
             coll.reset(data,target,metric)
             coll.collect_target_num(netG,netM,z,data,target,metric,
-                                    target_num=1000,reset_net=False,drop_invalid=False,
+                                    target_num=96 if smoke else 1000,reset_net=False,drop_invalid=False,
                                     randomly = False,
-                                    random_method = random_call,max_iter = 100)
+                                    random_method = random_call,max_iter = 16 if smoke else 100)
 
             lengh_s = {"train":len(blds_in_train)}
             lengh_s['new']=len(coll.blds)
@@ -349,17 +356,24 @@ def main(
             # save the zoo
             save_blds(zoo_blds,f"out/{cfg.name}",'zoo_final')
 
+            if smoke and (len(zoo_blds) >= cfg.num_factors or t == 2):
+                break
+
             # Randomly generate some alpha factors in order to promote exploration and to avoid local minimum
             coll.collect_target_num(netG,netM,z,data,target,metric,
-                                    target_num=1000,reset_net=False,drop_invalid=False,
+                                    target_num=96 if smoke else 1000,reset_net=False,drop_invalid=False,
                                     randomly = True,
-                                    random_method = random_call,max_iter = 100)
+                                    random_method = random_call,max_iter = 16 if smoke else 100)
 
             del x,y,weights
             gc.collect()
             torch.cuda.empty_cache()
             t+=1
 
+        if smoke and not len(zoo_blds):
+            raise RuntimeError('Smoke budget ended without a usable factor')
+        if smoke and len(zoo_blds) > zoo_size:
+            zoo_blds = zoo_blds.sort_by_score(ascending=False).filter_by_index(range(zoo_size))
         empty_blds = Builders(0,max_len=cfg.max_len,n_actions=SIZE_ACTION)
         metric = get_metric(empty_blds,device = cfg.device,corr_thresh=cfg.f_corr_thresh)
         zoo_blds.evaluate(data,target,metric,verbose=True)

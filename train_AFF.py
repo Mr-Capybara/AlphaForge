@@ -160,6 +160,7 @@ def main(
         ic_thresh:float = 0.03,
         icir_thresh:float = 0.1,
         smoke: bool = False,
+        max_rounds: int = None,
         qlib_dir: str = None,
         device: str = None,
 ):
@@ -278,7 +279,8 @@ def main(
 
         # train and mine untill the zoo is full
         t = 0
-        while len(zoo_blds)<cfg.num_factors and (not smoke or t < 3):
+        while (len(zoo_blds)<cfg.num_factors and (not smoke or t < 3)
+               and (max_rounds is None or t < max_rounds)):
             if not zoo_blds.examined:
                 print(' zoo_blds not examined')
                 zoo_blds.evaluate(data,target,empty_metric,verbose=True)
@@ -376,7 +378,7 @@ def main(
 
         if smoke and not len(zoo_blds):
             raise RuntimeError('Smoke budget ended without a usable factor')
-        if smoke and len(zoo_blds) > zoo_size:
+        if (smoke or os.environ.get('ALPHAX_PROTOCOL') == 'plan8-v1') and len(zoo_blds) > zoo_size:
             zoo_blds = zoo_blds.sort_by_score(ascending=False).filter_by_index(range(zoo_size))
         empty_blds = Builders(0,max_len=cfg.max_len,n_actions=SIZE_ACTION)
         metric = get_metric(empty_blds,device = cfg.device,corr_thresh=cfg.f_corr_thresh)

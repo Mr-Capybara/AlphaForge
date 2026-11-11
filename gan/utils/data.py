@@ -39,6 +39,12 @@ def get_data_by_year(
     valid_head_start = f'{valid_year-2}-01-01'
     test_head_start = f'{test_year-2}-01-01'
 
+    if os.environ.get('ALPHAX_PROTOCOL') == 'plan8-v1':
+        # No test data or persistent GPU pickles during mining/validation.
+        data = StockData(instruments, train_start, train_end, qlib_path=str(provider), device=device, label_horizon=20)
+        data_valid = StockData(instruments, valid_start, valid_end, qlib_path=str(provider), device=device, label_horizon=20)
+        return None, data, data_valid, None, None, None, 'plan8'
+
     label = str(target).replace('/', '_').replace(' ', '')
     name = f'{instruments}_pkl_{label}_{freq}_{train_start}_{train_end}_{valid_start}_{valid_end}_{test_start}_{test_end}'
     cache = Path('pkl') / f'{name}_{cache_key.hexdigest()[:16]}'

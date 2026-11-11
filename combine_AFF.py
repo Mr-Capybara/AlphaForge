@@ -128,7 +128,15 @@ def main(
     train_end = train_end_year
 
     # read data
-    if smoke:
+    if os.environ.get('ALPHAX_PROTOCOL') == 'plan8-v1':
+        from alphax_benchmark.data import evaluation_interval
+        from alphagen_qlib.stock_data import StockData
+        start, end = evaluation_interval('2019-01-01', '2019-12-31')
+        options = dict(device=torch.device(device), qlib_path=qlib_dir or os.environ['ALPHAFORGE_QLIB_DIR'])
+        data_all = StockData(instruments, '2010-01-01', end, **options)
+        data_valid = StockData(instruments, start, end, **options)
+        num_1, num_2 = data_valid.n_days, 0
+    elif smoke:
         if freq != 'day':
             raise ValueError('The smoke run uses daily data')
         data_all = load_smoke_data(instruments, train_end, 'cpu', include_validation=True, qlib_dir=qlib_dir)
@@ -272,6 +280,14 @@ def main(
         # infer the valid set and save the results
         all_pred = torch.stack(pred_list,dim=0)
         torch.save(all_pred[:num_1].detach().cpu(),f"{tensor_save_path}/pred_valid_{name}.pt")
+
+        if os.environ.get('ALPHAX_PROTOCOL') == 'plan8-v1':
+            from alphax_benchmark.data import export_prediction
+            score = export_prediction(all_pred[:num_1], data_valid, tensor_save_path + '/evaluation-' + os.environ.get('ALPHAX_EVAL_SPLIT', 'valid'))
+            with open(tensor_save_path + '/combination-' + os.environ.get('ALPHAX_EVAL_SPLIT', 'valid') + '.json', 'w') as f:
+                json.dump({'selected_factor_counts': list(map(len, good_idx_list)), 'native_shift': shift,
+                           'pool_formulas': len(df), 'ic': score['ic'], 'rank_ic': score['rank_ic']}, f, indent=2)
+            continue
 
         if smoke:
             metrics = {'sessions': num_1, 'ic': float(np.nanmean(ics_list)),
